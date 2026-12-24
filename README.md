@@ -4,6 +4,8 @@ Fedora paru-style helper for DNF, COPR, Flatpak, and Nix.
 
 This is not an AUR helper. It does not install Arch packages onto Fedora.
 
+![fparu -Syu updating DNF, Flatpak, and Nix](screenshots/fparu-syu.jpg)
+
 ## Install from source
 
 ```bash
