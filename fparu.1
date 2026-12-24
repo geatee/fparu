@@ -1,0 +1,46 @@
+.TH FPARU 1 "December 2026" "fparu 0.1.0" "User Commands"
+.SH NAME
+fparu \- Fedora paru-style helper for DNF, COPR, Flatpak, and Nix
+.SH SYNOPSIS
+.B fparu
+[\fIOPTION\fR]... [\fIQUERY\fR | \fIPACKAGE\fR]...
+.SH DESCRIPTION
+.B fparu
+searches and installs packages from DNF, COPR, Flatpak, and Nix using
+paru-like flags. It is not an AUR helper and does not install Arch
+packages onto Fedora.
+.SH OPTIONS
+.TP
+.B \-Ss \fIquery\fR
+Search DNF, COPR, Flatpak, and Nix.
+.TP
+.B \-S \fIpackage\fR...
+Install packages. Prefixes: \fBdnf:\fR, \fBcopr:\fR, \fBflatpak:\fR, \fBnix:\fR.
+.TP
+.B \-R \fIpackage\fR...
+Remove packages.
+.TP
+.B \-Syu
+Update DNF, Flatpak, and Nix/Home Manager when available.
+.TP
+.B \-Q [\fIpackage\fR]
+List installed DNF packages.
+.TP
+.B \-Si \fIpackage\fR
+Show DNF package information.
+.TP
+.B \-\-dcli
+Track DNF installs with dcli when that tool is present.
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.TP
+.BR \-V ", " \-\-version
+Show version.
+.SH NOTES
+COPR, Flatpak, and Nix backends are used only when the corresponding
+tools and repositories are available. Interactive search requires
+.BR fzf (1).
+.SH SEE ALSO
+.BR dnf (8),
+.BR flatpak (1)

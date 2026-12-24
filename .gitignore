@@ -1,0 +1,8 @@
+*.rpm
+*.tar.gz
+noarch/
+review/
+/fparu-review/
+*.src.rpm
+*~
+*.swp

@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Fedora paru-style helper: search and install from DNF, COPR, Flatpak, and Nix.
+set -euo pipefail
+
+readonly VERSION='0.1.0'
+readonly COPR_API='https://copr.fedorainfracloud.org/api_3'
+
+usage() {
+	cat <<'EOF'
+fparu - Fedora helper with paru-like commands
+
+Usage:
+  fparu -Ss <query>          Search DNF, COPR, Flatpak, Nix
+  fparu -S <pkg...>          Install packages
+  fparu -R <pkg...>          Remove packages
+  fparu -Syu                 Update DNF, Flatpak, and Nix/Home Manager
+  fparu -Q [pkg]             List installed DNF packages
+  fparu -Si <pkg>            Show DNF package info
+  fparu [query]              Interactive search (fzf)
+
+Install prefixes:
+  pkg                 DNF
+  dnf:pkg             DNF
+  copr:owner/project[/pkg]
+  flatpak:app.id
+  nix:pkg
+
+Options:
+  --dcli              Track DNF installs with dcli
+  -h, --help          Show this help
+  -V, --version       Show version
+EOF
+}
+
+die() {
+	printf 'fparu: %s\n' "$*" >&2
+	exit 1
+}
+
+need() {
+	command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+confirm() {
+	local reply
+	read -r -p "$1 [y/N] " reply || reply=
+	[[ $reply == [Yy]* ]]
+}
+
+run_sudo() {
+	printf '→ %s\n' "$*"
+	sudo "$@"
+}
+
+search_dnf() {
+	local query=$1
+	local json
+	json=$(LANG=C dnf -C list --json "*${query}*" 2>/dev/null || true)
+	[[ -n $json ]] || return 0
+	jq -r --arg q "$query" '
+		((.installed_packages // []) + (.available_packages // []))
+		| unique_by(.name)
+		| .[]
+		| select((.name | ascii_downcase) | contains($q | ascii_downcase))
+		| "dnf\t\(.name)\t\(.evr) [\(.repository)]"
+	' <<<"$json"
+}
+
+search_copr() {
+	local query=$1
+	local json
+	json=$(curl -fsS --max-time 12 \
+		"${COPR_API}/project/search/?query=$(printf '%s' "$query" | jq -sRr @uri)&limit=15" \
+		2>/dev/null || true)
+	[[ -n $json ]] || return 0
+	jq -r --arg q "$query" '
+		(.items // [])
+		| .[]
+		| select((.full_name // .name // "") | ascii_downcase | contains($q | ascii_downcase))
+		| "copr\t\(.full_name // "\(.ownername)/\(.name)")\t\((.description // "") | gsub("\n"; " ") | .[0:80])"
+	' <<<"$json"
+}
+
+search_flatpak() {
+	local query=$1
+	command -v flatpak >/dev/null 2>&1 || return 0
+	flatpak search --columns=application:f,name,description "$query" 2>/dev/null |
+		awk -F '\t' '
+			NF >= 1 && $1 != "" && $1 != "No matches found" {
+				desc = $2
+				if (NF >= 3 && $3 != "") desc = $2 " — " $3
+				printf "flatpak\t%s\t%s\n", $1, desc
+			}
+		'
+}
+
+search_nix() {
+	local query=$1
+	local json
+	command -v nix >/dev/null 2>&1 || return 0
+	json=$(timeout 20 nix search nixpkgs "$query" --json 2>/dev/null || true)
+	[[ -n $json && $json != '[]' && $json != '{}' ]] || return 0
+	jq -r '
+		to_entries
+		| .[:12][]
+		| .key as $attr
+		| .value
+		| "nix\t\(.pname // ($attr | split(".")[-1]))\t\(.version // "") \(.description // "")"
+	' <<<"$json"
+}
+
+print_results() {
+	local line source name detail
+	while IFS= read -r line; do
+		[[ -n $line ]] || continue
+		IFS=$'\t' read -r source name detail <<<"$line"
+		printf '%s/%s %s\n' "$source" "$name" "$detail"
+	done
+}
+
+search_all() {
+	local query=$1
+	need jq
+	{
+		search_dnf "$query" || true
+		search_copr "$query" || true
+		search_flatpak "$query" || true
+		search_nix "$query" || true
+	} | awk 'NF && !seen[$0]++'
+}
+
+install_dnf() {
+	local pkg=$1
+	run_sudo dnf install "$pkg"
+	if [[ ${USE_DCLI:-0} == 1 ]] && command -v dcli >/dev/null 2>&1; then
+		dcli install "$pkg"
+	fi
+}
+
+install_copr() {
+	local spec=$1
+	local owner project pkg
+	IFS=/ read -r owner project pkg <<<"$spec"
+	[[ -n $owner && -n $project ]] || die "COPR target must be owner/project[/package]"
+	pkg=${pkg:-$project}
+	confirm "Enable COPR ${owner}/${project} and install ${pkg}?" || return 1
+	run_sudo dnf -y copr enable "${owner}/${project}"
+	run_sudo dnf install "$pkg"
+}
+
+install_flatpak() {
+	local app=$1
+	flatpak install --user -y flathub "$app"
+}
+
+install_nix() {
+	local pkg=$1
+	if command -v dcli >/dev/null 2>&1; then
+		dcli install "nix:${pkg}"
+	else
+		nix profile add "nixpkgs#${pkg}"
+	fi
+}
+
+install_one() {
+	local target=$1
+	case $target in
+	dnf:*) install_dnf "${target#dnf:}" ;;
+	copr:*) install_copr "${target#copr:}" ;;
+	flatpak:*) install_flatpak "${target#flatpak:}" ;;
+	nix:*) install_nix "${target#nix:}" ;;
+	*/*/*) install_copr "$target" ;;
+	*/*) install_copr "$target" ;;
+	*) install_dnf "$target" ;;
+	esac
+}
+
+remove_one() {
+	local target=$1
+	case $target in
+	flatpak:*) flatpak uninstall --user "${target#flatpak:}" ;;
+	nix:*)
+		if command -v dcli >/dev/null 2>&1; then
+			dcli remove "nix:${target#nix:}"
+		else
+			nix profile remove "${target#nix:}"
+		fi
+		;;
+	dnf:*) run_sudo dnf remove "${target#dnf:}" ;;
+	*) run_sudo dnf remove "$target" ;;
+	esac
+}
+
+show_info() {
+	local pkg=$1
+	LANG=C dnf -C info "$pkg"
+}
+
+query_installed() {
+	if (($#)); then
+		LANG=C dnf -C list --installed "$@"
+	else
+		LANG=C dnf -C list --installed
+	fi
+}
+
+update_all() {
+	run_sudo dnf upgrade
+	if command -v flatpak >/dev/null 2>&1; then
+		flatpak update --user -y || true
+	fi
+	if command -v dcli >/dev/null 2>&1; then
+		dcli update --check || true
+	elif command -v home-manager >/dev/null 2>&1; then
+		home-manager switch --flake "${HOME}/.config/dcli/home-manager#fedora" || true
+	fi
+}
+
+pick_install() {
+	local query=$1
+	local selection source name
+	need fzf
+	selection=$(search_all "$query" | fzf --ansi --with-nth=1,2,3 --delimiter=$'\t' \
+		--prompt='fparu> ' --header='Enter install' --preview-window=hidden)
+	[[ -n $selection ]] || return 0
+	IFS=$'\t' read -r source name _ <<<"$selection"
+	case $source in
+	dnf) install_dnf "$name" ;;
+	copr) install_copr "$name" ;;
+	flatpak) install_flatpak "$name" ;;
+	nix) install_nix "$name" ;;
+	*) die "unknown source: $source" ;;
+	esac
+}
+
+main() {
+	local -a pkgs=()
+	local mode=auto
+	USE_DCLI=0
+
+	while (($#)); do
+		case $1 in
+		-h | --help) usage; return 0 ;;
+		-V | --version) printf 'fparu %s\n' "$VERSION"; return 0 ;;
+		--dcli) USE_DCLI=1; shift ;;
+		-Ss) mode=search; shift ;;
+		-Si) mode=info; shift ;;
+		-S) mode=install; shift ;;
+		-R) mode=remove; shift ;;
+		-Q) mode=query; shift ;;
+		-Syu | -Suy | -Syua) mode=update; shift ;;
+		--) shift; pkgs+=("$@"); break ;;
+		-*) die "unknown option: $1" ;;
+		*) pkgs+=("$1"); shift ;;
+		esac
+	done
+
+	case $mode in
+	search)
+		((${#pkgs[@]})) || die "search needs a query"
+		search_all "${pkgs[*]}" | print_results
+		;;
+	info)
+		((${#pkgs[@]})) || die "info needs a package"
+		local pkg
+		for pkg in "${pkgs[@]}"; do
+			show_info "$pkg"
+		done
+		;;
+	install)
+		((${#pkgs[@]})) || die "install needs a package"
+		local pkg
+		for pkg in "${pkgs[@]}"; do
+			install_one "$pkg"
+		done
+		;;
+	remove)
+		((${#pkgs[@]})) || die "remove needs a package"
+		local pkg
+		for pkg in "${pkgs[@]}"; do
+			remove_one "$pkg"
+		done
+		;;
+	query)
+		query_installed "${pkgs[@]}"
+		;;
+	update)
+		update_all
+		;;
+	auto)
+		if ((${#pkgs[@]} == 0)); then
+			usage
+			return 0
+		fi
+		if command -v fzf >/dev/null 2>&1; then
+			pick_install "${pkgs[*]}"
+		else
+			search_all "${pkgs[*]}" | print_results
+		fi
+		;;
+	esac
+}
+
+main "$@"
