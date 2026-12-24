@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        Fedora paru-style helper for DNF, COPR, Flatpak, and Nix
 
 License:        MIT
-URL:            https://github.com/lijunyuan/fparu
+URL:            https://github.com/geatee/fparu
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
 
 BuildArch:      noarch

@@ -9,7 +9,7 @@ This is not an AUR helper. It does not install Arch packages onto Fedora.
 ## Install from source
 
 ```bash
-git clone https://github.com/lijunyuan/fparu.git
+git clone https://github.com/geatee/fparu.git
 cd fparu
 sudo install -m0755 fparu /usr/local/bin/fparu
 ```
